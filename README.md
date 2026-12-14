@@ -6,7 +6,7 @@ A production-oriented, full-stack **Uptime Monitoring & Public Status Page** pla
 
 ## Highlights
 
-- **Real Automated HTTP Probing (`pg_cron` + Deno)**: Every minute, `pg_cron` triggers an authenticated Deno Edge Function (`uptime-probe`) that measures real HTTP status codes and response latency across active endpoints.
+- **Real Automated HTTP Probing (`pg_cron` + Deno)**: Every minute, `pg_cron` triggers an authenticated Deno Edge Function (`uptime-probe`) that measures real HTTP status codes, response latency, and optional **GET body keyword assertions** (`contains` / `not_contains`, capped safely at 128 KB) to catch silent outages returning HTTP 200.
 - **Interactive Telemetry UI**: 48-check interactive uptime bars with per-check tooltips, SVG latency sparklines (min / avg / p95), and live KPIs.
 - **Automatic Incident Lifecycle**: Automatically opens an incident when consecutive failures reach a monitor's threshold, posts immutable timeline updates, dispatches optional signed webhooks, and auto-resolves on recovery.
 - **Live Public Status Pages (`/status/:slug`)**: Shareable anonymous pages with custom logo (InsForge Storage), brand accent color, grouped services, incident history, and **WebSocket Realtime** updates (no page reloads).
@@ -61,6 +61,7 @@ npm test
 - Append-only enforcement and parent status trigger sync on `incident_updates`.
 - SSRF blocking of AWS metadata (`169.254.169.254`), loopback, and internal Docker hosts.
 - Live HTTPS probe timing + automatic incident opening on a simulated 503 outage.
+- HTTP semantics & keyword assertions: Postgres CHECK rejects `HEAD` + keyword; `GET` detects silent HTTP 200 failures without leaking raw keywords publicly.
 - Storage RLS owner isolation on `page-assets`.
 
 ---

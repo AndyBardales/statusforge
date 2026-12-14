@@ -11,6 +11,7 @@ export const insforge = createClient({
 });
 
 export type MonitorStatus = 'pending' | 'operational' | 'degraded' | 'down' | 'paused';
+export type KeywordMode = 'contains' | 'not_contains';
 export type IncidentSeverity = 'minor' | 'major' | 'critical';
 export type IncidentStatus = 'investigating' | 'identified' | 'monitoring' | 'resolved';
 
@@ -46,6 +47,8 @@ export interface Monitor {
   method: 'GET' | 'HEAD';
   group_name: string;
   expected_status: number;
+  expected_keyword: string | null;
+  keyword_mode: KeywordMode;
   timeout_ms: number;
   failure_threshold: number;
   is_active: boolean;
@@ -114,6 +117,7 @@ export interface PublicMonitorProjection {
   group_name: string;
   url: string;
   method: 'GET' | 'HEAD';
+  has_keyword_check?: boolean;
   is_active: boolean;
   current_status: MonitorStatus;
   last_status_code: number | null;

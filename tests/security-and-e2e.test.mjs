@@ -312,6 +312,61 @@ try {
     assert.equal(failProbe.results[0].incident_action, 'opened');
   });
 
+  await test('Keyword Assertion & HTTP Semantics: HEAD+keyword rejected by Postgres; GET detects silent HTTP 200 failure', async () => {
+    // 1. Postgres CHECK constraint must reject HEAD monitor with expected_keyword
+    const { error: headKeywordErr } = await alice.database.from('monitors').insert([
+      {
+        status_page_id: alicePageId,
+        owner_id: aliceId,
+        name: 'Invalid HEAD Keyword',
+        url: 'https://www.cloudflare.com/cdn-cgi/trace',
+        method: 'HEAD',
+        expected_keyword: 'fl=',
+        keyword_mode: 'contains',
+      },
+    ]);
+    assert.ok(headKeywordErr, 'Postgres must reject expected_keyword on HEAD monitors');
+
+    // 2. Matching keyword on GET passes
+    const { error: kwSetErr } = await alice.database
+      .from('monitors')
+      .update({ expected_keyword: 'fl=', keyword_mode: 'contains', failure_threshold: 1 })
+      .eq('id', publicMonitorId);
+    assert.equal(kwSetErr, null, kwSetErr?.message);
+
+    const { data: matchRes, error: matchErr } = await alice.functions.invoke('uptime-probe', {
+      body: { monitorId: publicMonitorId },
+    });
+    assert.equal(matchErr, null, matchErr?.message);
+    assert.equal(matchRes.results[0].is_up, true);
+
+    // 3. Missing keyword on HTTP 200 triggers silent-failure detection + auto incident
+    const { error: kwMissErr } = await alice.database
+      .from('monitors')
+      .update({ expected_keyword: 'TEXTO_INEXISTENTE_9999', keyword_mode: 'contains' })
+      .eq('id', publicMonitorId);
+    assert.equal(kwMissErr, null, kwMissErr?.message);
+
+    const { data: missRes, error: missErr } = await alice.functions.invoke('uptime-probe', {
+      body: { monitorId: publicMonitorId },
+    });
+    assert.equal(missErr, null, missErr?.message);
+    assert.equal(missRes.results[0].status_code, 200);
+    assert.equal(missRes.results[0].is_up, false);
+    assert.match(missRes.results[0].error_message, /validación de contenido/i);
+    assert.equal(missRes.results[0].incident_action, 'opened');
+
+    // 4. Verify public RPC exposes boolean has_keyword_check without leaking the raw keyword
+    const { data: pubCheck } = await anon.database.rpc('get_public_status_page', {
+      page_slug: alicePageSlug,
+    });
+    assert.equal(pubCheck.monitors[0].has_keyword_check, true);
+    assert.ok(
+      !JSON.stringify(pubCheck).includes('TEXTO_INEXISTENTE_9999'),
+      'Public projection must NOT leak raw internal keyword string'
+    );
+  });
+
   await test('Storage RLS (page-assets): owner uploads & deletes, outsider cannot delete', async () => {
     const blob = new Blob(['fake-png-bytes'], { type: 'image/png' });
     const key = `${aliceId}/${alicePageId}/test-logo.png`;

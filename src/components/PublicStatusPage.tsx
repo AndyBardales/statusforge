@@ -8,6 +8,7 @@ import {
   Loader2,
   Radio,
   RefreshCw,
+  SearchCheck,
   ShieldAlert,
 } from 'lucide-react';
 import { insforge, PublicMonitorProjection, PublicStatusPagePayload } from '../lib/insforge';
@@ -257,6 +258,12 @@ export function PublicStatusPage({ slug, onNavigate }: PublicStatusPageProps) {
                                 {monitor.name}
                               </h4>
                               <MonitorStatusBadge status={monitor.current_status} />
+                              {monitor.has_keyword_check && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-[10px] font-mono text-sky-300">
+                                  <SearchCheck className="w-3 h-3" />
+                                  Contenido verificado
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs font-mono text-zinc-500 mt-1 truncate">
                               {monitor.url}

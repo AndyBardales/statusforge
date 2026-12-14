@@ -15,6 +15,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  SearchCheck,
   Settings,
   Shield,
   Sparkles,
@@ -34,6 +35,7 @@ import {
   IncidentUpdate,
   insforge,
   INSFORGE_URL,
+  KeywordMode,
   Monitor,
   StatusPage,
 } from '../lib/insforge';
@@ -98,10 +100,19 @@ export function Dashboard({ onNavigate }: DashboardProps) {
   const [monMethod, setMonMethod] = useState<'GET' | 'HEAD'>('GET');
   const [monGroup, setMonGroup] = useState('Core APIs');
   const [monExpected, setMonExpected] = useState(200);
+  const [monKeyword, setMonKeyword] = useState('');
+  const [monKeywordMode, setMonKeywordMode] = useState<KeywordMode>('contains');
   const [monThreshold, setMonThreshold] = useState(2);
   const [monPublic, setMonPublic] = useState(true);
   const [monSubmitting, setMonSubmitting] = useState(false);
   const [monError, setMonError] = useState<string | null>(null);
+
+  // Inline keyword / method editor per monitor
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [ruleMethod, setRuleMethod] = useState<'GET' | 'HEAD'>('GET');
+  const [ruleKeyword, setRuleKeyword] = useState('');
+  const [ruleKeywordMode, setRuleKeywordMode] = useState<KeywordMode>('contains');
+  const [savingRule, setSavingRule] = useState(false);
 
   // Create Incident form
   const [showNewIncident, setShowNewIncident] = useState(false);
@@ -184,7 +195,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
           insforge.database
             .from('monitors')
             .select(
-              'id, status_page_id, owner_id, name, url, method, group_name, expected_status, timeout_ms, failure_threshold, is_active, show_on_status_page, current_status, last_status_code, last_latency_ms, last_checked_at, consecutive_failures, created_at, updated_at'
+              'id, status_page_id, owner_id, name, url, method, group_name, expected_status, expected_keyword, keyword_mode, timeout_ms, failure_threshold, is_active, show_on_status_page, current_status, last_status_code, last_latency_ms, last_checked_at, consecutive_failures, created_at, updated_at'
             )
             .eq('status_page_id', pageId)
             .order('group_name', { ascending: true })
@@ -449,6 +460,8 @@ export function Dashboard({ onNavigate }: DashboardProps) {
             method: monMethod,
             group_name: monGroup.trim() || 'Core Services',
             expected_status: Number(monExpected) || 200,
+            expected_keyword: monMethod === 'GET' && monKeyword.trim() ? monKeyword.trim() : null,
+            keyword_mode: monKeywordMode,
             failure_threshold: Number(monThreshold) || 2,
             show_on_status_page: monPublic,
           },
@@ -461,6 +474,8 @@ export function Dashboard({ onNavigate }: DashboardProps) {
       setShowNewMonitor(false);
       setMonName('');
       setMonUrl('https://');
+      setMonKeyword('');
+      setMonKeywordMode('contains');
       showToast(`Monitor "${monName.trim()}" creado. Ejecutando primer ping...`);
 
       if (created) {
@@ -486,6 +501,46 @@ export function Dashboard({ onNavigate }: DashboardProps) {
     }
     showToast(monitor.is_active ? `Monitor "${monitor.name}" pausado.` : `Monitor "${monitor.name}" reactivado.`);
     if (activePage) await loadPageDetails(activePage.id);
+  }
+
+  function openRuleEditor(monitor: Monitor) {
+    if (editingRuleId === monitor.id) {
+      setEditingRuleId(null);
+      return;
+    }
+    setEditingRuleId(monitor.id);
+    setRuleMethod(monitor.method);
+    setRuleKeyword(monitor.expected_keyword ?? '');
+    setRuleKeywordMode(monitor.keyword_mode ?? 'contains');
+  }
+
+  async function handleSaveRule(monitor: Monitor) {
+    setSavingRule(true);
+    try {
+      const cleanedKeyword = ruleMethod === 'GET' && ruleKeyword.trim() ? ruleKeyword.trim() : null;
+      const { error } = await insforge.database
+        .from('monitors')
+        .update({
+          method: ruleMethod,
+          expected_keyword: cleanedKeyword,
+          keyword_mode: ruleKeywordMode,
+        })
+        .eq('id', monitor.id);
+
+      if (error) throw new Error(error.message);
+      setEditingRuleId(null);
+      showToast('Regla actualizada. Ejecutando ping de verificación...');
+      await handleProbeSingle({
+        ...monitor,
+        method: ruleMethod,
+        expected_keyword: cleanedKeyword,
+        keyword_mode: ruleKeywordMode,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No se pudo actualizar la regla', 'error');
+    } finally {
+      setSavingRule(false);
+    }
   }
 
   async function handleDeleteMonitor(monitor: Monitor) {
@@ -1105,14 +1160,18 @@ export function Dashboard({ onNavigate }: DashboardProps) {
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
                       <div>
-                        <label className="block text-[11px] text-zinc-400 mb-1">Método</label>
+                        <label className="block text-[11px] text-zinc-400 mb-1">Método HTTP</label>
                         <select
                           value={monMethod}
-                          onChange={(e) => setMonMethod(e.target.value as 'GET' | 'HEAD')}
+                          onChange={(e) => {
+                            const next = e.target.value as 'GET' | 'HEAD';
+                            setMonMethod(next);
+                            if (next === 'HEAD') setMonKeyword('');
+                          }}
                           className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-white"
                         >
-                          <option value="GET">GET</option>
-                          <option value="HEAD">HEAD</option>
+                          <option value="GET">GET (con cuerpo · permite keyword)</option>
+                          <option value="HEAD">HEAD (solo cabeceras · más liviano)</option>
                         </select>
                       </div>
 
@@ -1151,6 +1210,46 @@ export function Dashboard({ onNavigate }: DashboardProps) {
                         />
                         Mostrar en página pública
                       </label>
+                    </div>
+
+                    {/* Keyword assertion row */}
+                    <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800/90 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                          <SearchCheck className="w-3.5 h-3.5 text-emerald-400" />
+                          Validación de palabra clave en respuesta (opcional)
+                        </span>
+                        <span className="text-[11px] text-zinc-500">
+                          {monMethod === 'HEAD'
+                            ? 'HEAD no descarga cuerpo; cambia a GET para validar contenido.'
+                            : 'Detecta caídas silenciosas incluso cuando el servidor devuelve HTTP 200.'}
+                        </span>
+                      </div>
+
+                      <div className="grid sm:grid-cols-3 gap-2.5">
+                        <select
+                          disabled={monMethod === 'HEAD'}
+                          value={monKeywordMode}
+                          onChange={(e) => setMonKeywordMode(e.target.value as KeywordMode)}
+                          className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-white disabled:opacity-45"
+                        >
+                          <option value="contains">La respuesta DEBE contener</option>
+                          <option value="not_contains">La respuesta NO debe contener</option>
+                        </select>
+                        <input
+                          type="text"
+                          disabled={monMethod === 'HEAD'}
+                          maxLength={120}
+                          value={monKeyword}
+                          onChange={(e) => setMonKeyword(e.target.value)}
+                          placeholder={
+                            monMethod === 'HEAD'
+                              ? 'Deshabilitado en modo HEAD'
+                              : 'Ej. "status":"ok" o "fl=" o "Error de conexión"'
+                          }
+                          className="sm:col-span-2 px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-white placeholder:text-zinc-600 disabled:opacity-45 focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
                     </div>
 
                     {monError && (
@@ -1203,6 +1302,13 @@ export function Dashboard({ onNavigate }: DashboardProps) {
                                     Privado
                                   </span>
                                 )}
+                                {monitor.expected_keyword && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/25 text-[10px] font-mono text-sky-300">
+                                    <SearchCheck className="w-3 h-3" />
+                                    {monitor.keyword_mode === 'not_contains' ? 'sin' : 'contiene'}{' '}
+                                    "{monitor.expected_keyword}"
+                                  </span>
+                                )}
                               </div>
                               <p className="text-xs font-mono text-zinc-500 mt-1 truncate">
                                 {monitor.method} {monitor.url}
@@ -1243,6 +1349,20 @@ export function Dashboard({ onNavigate }: DashboardProps) {
 
                                 <button
                                   type="button"
+                                  onClick={() => openRuleEditor(monitor)}
+                                  title="Configurar método GET/HEAD y validación de palabra clave"
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                                    editingRuleId === monitor.id
+                                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35'
+                                      : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'
+                                  }`}
+                                >
+                                  <SearchCheck className="w-3.5 h-3.5" />
+                                  Keyword
+                                </button>
+
+                                <button
+                                  type="button"
                                   onClick={() =>
                                     setExpandedChartId(chartOpen ? null : monitor.id)
                                   }
@@ -1275,6 +1395,68 @@ export function Dashboard({ onNavigate }: DashboardProps) {
                               </div>
                             </div>
                           </div>
+
+                          {editingRuleId === monitor.id && (
+                            <div className="p-3.5 rounded-xl bg-zinc-950/90 border border-sky-500/30 space-y-3">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
+                                  <SearchCheck className="w-3.5 h-3.5" />
+                                  Regla de contenido y método HTTP
+                                </span>
+                                <span className="text-[11px] text-zinc-500">
+                                  {ruleMethod === 'HEAD'
+                                    ? 'HEAD solo verifica cabeceras (0 bytes de cuerpo).'
+                                    : 'Deja el campo vacío para verificar solo el código HTTP.'}
+                                </span>
+                              </div>
+                              <div className="grid sm:grid-cols-12 gap-2">
+                                <select
+                                  value={ruleMethod}
+                                  onChange={(e) => {
+                                    const next = e.target.value as 'GET' | 'HEAD';
+                                    setRuleMethod(next);
+                                    if (next === 'HEAD') setRuleKeyword('');
+                                  }}
+                                  className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-white"
+                                >
+                                  <option value="GET">GET</option>
+                                  <option value="HEAD">HEAD</option>
+                                </select>
+                                <select
+                                  disabled={ruleMethod === 'HEAD'}
+                                  value={ruleKeywordMode}
+                                  onChange={(e) =>
+                                    setRuleKeywordMode(e.target.value as KeywordMode)
+                                  }
+                                  className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-white disabled:opacity-40"
+                                >
+                                  <option value="contains">Debe contener</option>
+                                  <option value="not_contains">No debe contener</option>
+                                </select>
+                                <input
+                                  type="text"
+                                  disabled={ruleMethod === 'HEAD'}
+                                  maxLength={120}
+                                  value={ruleKeyword}
+                                  onChange={(e) => setRuleKeyword(e.target.value)}
+                                  placeholder={
+                                    ruleMethod === 'HEAD'
+                                      ? 'Solo disponible con GET'
+                                      : 'Texto esperado (ej. fl= o ok)'
+                                  }
+                                  className="sm:col-span-5 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-white disabled:opacity-40"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingRule}
+                                  onClick={() => void handleSaveRule(monitor)}
+                                  className="sm:col-span-2 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 text-xs font-bold"
+                                >
+                                  {savingRule ? 'Guardando...' : 'Aplicar'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
 
                           <UptimeBars heartbeats={hbs} slots={48} />
 

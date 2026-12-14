@@ -107,13 +107,76 @@ async function runSingleHttpCheck(monitor) {
 
     const latencyMs = Math.max(1, Math.round(performance.now() - started));
     const expected = Number(monitor.expected_status) || 200;
-    const isUp = expected === 200 ? res.status >= 200 && res.status < 400 : res.status === expected;
+    const statusOk =
+      expected === 200 ? res.status >= 200 && res.status < 400 : res.status === expected;
+
+    if (!statusOk) {
+      return {
+        is_up: false,
+        status_code: res.status,
+        latency_ms: latencyMs,
+        error_message: `HTTP ${res.status} (esperado ${expected})`,
+        ssrf_blocked: false,
+      };
+    }
+
+    // Optional GET body keyword assertion (detects silent failures returning HTTP 200)
+    const keyword = (monitor.expected_keyword || '').trim();
+    if (keyword && monitor.method !== 'HEAD') {
+      const mode = monitor.keyword_mode === 'not_contains' ? 'not_contains' : 'contains';
+      // Read safely capped at 128 KB to avoid unbounded memory usage on large pages
+      let bodySample = '';
+      try {
+        const reader = res.body?.getReader?.();
+        if (reader) {
+          const decoder = new TextDecoder();
+          let bytesRead = 0;
+          const MAX_BYTES = 131072;
+          while (bytesRead < MAX_BYTES) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            bytesRead += value.byteLength;
+            bodySample += decoder.decode(value, { stream: true });
+          }
+          bodySample += decoder.decode();
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore cancel error
+          }
+        } else {
+          bodySample = (await res.text()).slice(0, 131072);
+        }
+      } catch {
+        bodySample = '';
+      }
+
+      const found = bodySample.toLowerCase().includes(keyword.toLowerCase());
+      if (mode === 'contains' && !found) {
+        return {
+          is_up: false,
+          status_code: res.status,
+          latency_ms: latencyMs,
+          error_message: `HTTP ${res.status}: fallo en validación de contenido (palabra clave esperada ausente)`,
+          ssrf_blocked: false,
+        };
+      }
+      if (mode === 'not_contains' && found) {
+        return {
+          is_up: false,
+          status_code: res.status,
+          latency_ms: latencyMs,
+          error_message: `HTTP ${res.status}: fallo en validación de contenido (patrón restringido detectado)`,
+          ssrf_blocked: false,
+        };
+      }
+    }
 
     return {
-      is_up: isUp,
+      is_up: true,
       status_code: res.status,
       latency_ms: latencyMs,
-      error_message: isUp ? null : `HTTP ${res.status} (esperado ${expected})`,
+      error_message: null,
       ssrf_blocked: false,
     };
   } catch (err) {
@@ -376,7 +439,7 @@ module.exports = async function (req) {
   let query = adminClient.database
     .from('monitors')
     .select(
-      'id, status_page_id, owner_id, name, url, method, expected_status, timeout_ms, failure_threshold, is_active, consecutive_failures'
+      'id, status_page_id, owner_id, name, url, method, expected_status, expected_keyword, keyword_mode, timeout_ms, failure_threshold, is_active, consecutive_failures'
     );
 
   if (body.monitorId) {
